@@ -19,9 +19,11 @@ import android.provider.AlarmClock;
 import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
+import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.AdapterView;
 import android.widget.BaseAdapter;
@@ -46,7 +48,10 @@ import java.util.Locale;
  */
 public class MainActivity extends Activity {
 
-    private static final long CLOCK_INTERVAL_MS = 20000L;
+    /** С какой длины запроса начинаем искать ещё и по имени пакета. */
+    private static final int PACKAGE_SEARCH_MIN_LENGTH = 3;
+
+    private static final long MINUTE_MS = 60000L;
 
     private GridView grid;
     private EditText search;
@@ -56,6 +61,7 @@ public class MainActivity extends Activity {
     private final List<AppEntry> allApps = new ArrayList<AppEntry>();
     private final List<AppEntry> visibleApps = new ArrayList<AppEntry>();
     private AppAdapter adapter;
+    private String lastFilter = "";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final SimpleDateFormat clockFormat = new SimpleDateFormat("HH:mm", Locale.getDefault());
@@ -68,18 +74,15 @@ public class MainActivity extends Activity {
         @Override
         public void run() {
             updateClock();
-            handler.postDelayed(this, CLOCK_INTERVAL_MS);
+            scheduleClockTick();
         }
     };
 
     private final BroadcastReceiver packagesReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
-            String action = intent == null ? null : intent.getAction();
-            // «Заменено» уже приходит вместе с ADDED/REMOVED — второй скан не нужен.
-            if (Intent.ACTION_PACKAGE_REPLACED.equals(action)) {
-                return;
-            }
+            // ADDED, REMOVED, CHANGED и REPLACED (обновление приложения) меняют список.
+            // Повторные вызовы схлопнутся в один скан благодаря rescanQueued.
             loadApps();
         }
     };
@@ -139,6 +142,19 @@ public class MainActivity extends Activity {
             }
         });
 
+        // «Поиск» на клавиатуре просто убирает её, не закрывая лаунчер.
+        search.setOnEditorActionListener(new TextView.OnEditorActionListener() {
+            @Override
+            public boolean onEditorAction(TextView view, int actionId, KeyEvent event) {
+                if (actionId == EditorInfo.IME_ACTION_SEARCH
+                        || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER)) {
+                    hideKeyboard();
+                    return true;
+                }
+                return false;
+            }
+        });
+
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_PACKAGE_ADDED);
         filter.addAction(Intent.ACTION_PACKAGE_REMOVED);
@@ -156,7 +172,8 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         handler.removeCallbacks(clockTick);
-        handler.post(clockTick);
+        updateClock();
+        scheduleClockTick();
         // Возврат с другого приложения не должен оставлять клавиатуру на домашнем экране:
         // при пустом поиске снимаем фокус и прячем IME.
         if (search.getText().length() == 0) {
@@ -216,6 +233,17 @@ public class MainActivity extends Activity {
     }
 
     /**
+     * Будит часы ровно на границе минуты, а не раз в 20 секунд:
+     * и время не отстаёт, и батарею не тратит зря.
+     */
+    private void scheduleClockTick() {
+        handler.removeCallbacks(clockTick);
+        long now = System.currentTimeMillis();
+        long delay = MINUTE_MS - (now % MINUTE_MS);
+        handler.postDelayed(clockTick, delay + 50L);
+    }
+
+    /**
      * Перечитывает список в фоне. Одновременно работает только один скан:
      * повторный вызов ставит задачу в очередь, а не запускает второй поток.
      */
@@ -241,6 +269,10 @@ public class MainActivity extends Activity {
                     @Override
                     public void run() {
                         scanning = false;
+                        // Пока шёл скан, экран могли закрыть: не трогаем уже мёртвую активити.
+                        if (isFinishing() || isDestroyed()) {
+                            return;
+                        }
                         if (result != null) {
                             allApps.clear();
                             allApps.addAll(result);
@@ -307,17 +339,27 @@ public class MainActivity extends Activity {
     private void applyFilter(String query) {
         // Locale.ROOT, а не Locale.getDefault(): иначе в турецкой локали
         // «I» превращается в «ı» и поиск по латинице перестаёт работать.
-        String needle = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        // «ё» и «е» считаем одной буквой — так ищут по-русски.
+        String needle = query == null ? "" : query.trim().toLowerCase(Locale.ROOT).replace('ё', 'е');
+        // На 1–2 буквах ищем только по названию. Иначе «r» найдётся в имени
+        // пакета почти у каждого приложения и список вообще не сузится.
+        boolean searchPackage = needle.length() >= PACKAGE_SEARCH_MIN_LENGTH;
         visibleApps.clear();
         for (int i = 0; i < allApps.size(); i++) {
             AppEntry entry = allApps.get(i);
             if (needle.length() == 0
-                    || entry.label.toLowerCase(Locale.ROOT).contains(needle)
-                    || entry.packageName.toLowerCase(Locale.ROOT).contains(needle)) {
+                    || entry.labelLower.contains(needle)
+                    || (searchPackage && entry.packageLower.contains(needle))) {
                 visibleApps.add(entry);
             }
         }
+        // Новый запрос — показываем результаты с начала, а не с середины списка.
+        boolean filterChanged = !needle.equals(lastFilter);
+        lastFilter = needle;
         adapter.notifyDataSetChanged();
+        if (filterChanged) {
+            grid.setSelection(0);
+        }
         if (visibleApps.isEmpty()) {
             emptyView.setText(allApps.isEmpty() ? R.string.empty_all : R.string.empty_filter);
             emptyView.setVisibility(View.VISIBLE);
@@ -358,14 +400,14 @@ public class MainActivity extends Activity {
         intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
         try {
             startActivity(intent);
-        } catch (ActivityNotFoundException first) {
+        } catch (ActivityNotFoundException | SecurityException first) {
             Intent fallback = getPackageManager().getLaunchIntentForPackage(entry.packageName);
             if (fallback != null) {
                 fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 try {
                     startActivity(fallback);
                     return;
-                } catch (ActivityNotFoundException ignored) {
+                } catch (ActivityNotFoundException | SecurityException ignored) {
                     // ниже покажем сообщение
                 }
             }
@@ -402,7 +444,7 @@ public class MainActivity extends Activity {
                     Uri.fromParts("package", packageName, null));
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(intent);
-        } catch (ActivityNotFoundException ignored) {
+        } catch (ActivityNotFoundException | SecurityException ignored) {
             Toast.makeText(this, R.string.cannot_launch, Toast.LENGTH_SHORT).show();
         }
     }
@@ -412,7 +454,7 @@ public class MainActivity extends Activity {
             Intent intent = new Intent(Intent.ACTION_DELETE, Uri.fromParts("package", packageName, null));
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(intent);
-        } catch (ActivityNotFoundException ignored) {
+        } catch (ActivityNotFoundException | SecurityException ignored) {
             Toast.makeText(this, R.string.cannot_uninstall, Toast.LENGTH_SHORT).show();
         }
     }
