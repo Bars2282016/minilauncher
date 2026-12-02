@@ -11,6 +11,7 @@ param(
     # Release signing: -Release -Keystore <path.jks> -StorePass <pass>
     # (or set MINILAUNCHER_KEYSTORE_PASS in the environment)
     [switch]$Release,
+    [switch]$Minify,
     [string]$Keystore = "",
     [string]$StorePass = $env:MINILAUNCHER_KEYSTORE_PASS,
     [string]$KeyAlias = "minilauncher"
@@ -30,6 +31,7 @@ if (-not $Jdk) { throw "JDK 17 not found. Pass -Jdk <path>." }
 
 $bt         = Join-Path $Sdk "build-tools\$BuildTools"
 $javac      = Join-Path $Jdk "bin\javac.exe"
+$javaExe    = Join-Path $Jdk "bin\java.exe"
 $keytool    = Join-Path $Jdk "bin\keytool.exe"
 $aapt2      = Join-Path $bt  "aapt2.exe"
 $d8         = Join-Path $bt  "d8.bat"
@@ -68,12 +70,45 @@ $sources += @(Get-ChildItem (Join-Path $build "gen") -Recurse -Filter *.java | F
 & $javac -encoding UTF-8 --release 8 -classpath $androidJar -d (Join-Path $build "classes") $sources
 if ($LASTEXITCODE -ne 0) { throw "javac failed: $LASTEXITCODE" }
 
-Write-Host "4/6 d8"
-# d8 takes jars/zips or .class files, not a bare directory.
+Write-Host "4/6 dex"
+# d8/r8 take jars/zips or .class files, not a bare directory.
 $classesZip = Join-Path $build "classes.zip"
 Compress-Archive -Path (Join-Path $build "classes\*") -DestinationPath $classesZip -Force
-& $d8 --lib $androidJar --min-api 23 --output (Join-Path $build "dex") $classesZip
-if ($LASTEXITCODE -ne 0) { throw "d8 failed: $LASTEXITCODE" }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+if ($Minify) {
+    Write-Host "      R8: shrink, keep names"
+    $r8Jar = Join-Path $bt "lib\d8.jar"
+    if (-not (Test-Path $r8Jar)) { throw "Not found: $r8Jar" }
+    $rules = Join-Path $build "r8-rules.pro"
+
+    # Activities are instantiated by the framework, so R8 must keep them as roots.
+    # -dontobfuscate: shrinking saves the same 4 KB of APK, but stack traces stay readable.
+    $ruleLines = @(
+        "-dontobfuscate",
+        "-keep class io.github.bars2282016.minilauncher.MainActivity { *; }",
+        "-keep class io.github.bars2282016.minilauncher.SettingsActivity { *; }"
+    )
+    Set-Content -Path $rules -Value $ruleLines -Encoding ASCII
+
+    $r8Zip = Join-Path $build "r8.zip"
+    & $javaExe -cp $r8Jar com.android.tools.r8.R8 --release --min-api 23 `
+        --lib $androidJar --pg-conf $rules --output $r8Zip $classesZip
+    if ($LASTEXITCODE -ne 0) { throw "R8 failed: $LASTEXITCODE" }
+
+    $r8In = [System.IO.Compression.ZipFile]::OpenRead($r8Zip)
+    try {
+        $dexEntry = $r8In.GetEntry("classes.dex")
+        if (-not $dexEntry) { throw "R8 output has no classes.dex" }
+        [System.IO.Compression.ZipFileExtensions]::ExtractToFile(
+            $dexEntry, (Join-Path $build "dex\classes.dex"), $true)
+    } finally {
+        $r8In.Dispose()
+    }
+} else {
+    & $d8 --lib $androidJar --min-api 23 --output (Join-Path $build "dex") $classesZip
+    if ($LASTEXITCODE -ne 0) { throw "d8 failed: $LASTEXITCODE" }
+}
 
 Write-Host "5/6 pack dex + zipalign"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -98,7 +133,7 @@ if ($Release) {
 
     $apk = Join-Path $dist "minilauncher-release.apk"
     & $apksigner sign --ks $Keystore --ks-pass "pass:$StorePass" --key-pass "pass:$StorePass" `
-        --ks-key-alias $KeyAlias --out $apk (Join-Path $build "aligned.apk")
+        --ks-key-alias $KeyAlias --v4-signing-enabled false --out $apk (Join-Path $build "aligned.apk")
     if ($LASTEXITCODE -ne 0) { throw "apksigner failed: $LASTEXITCODE" }
 } else {
     $ks = Join-Path $root "debug.keystore"
@@ -111,7 +146,7 @@ if ($Release) {
 
     $apk = Join-Path $dist "minilauncher-debug.apk"
     & $apksigner sign --ks $ks --ks-pass pass:android --key-pass pass:android `
-        --ks-key-alias androiddebugkey --out $apk (Join-Path $build "aligned.apk")
+        --ks-key-alias androiddebugkey --v4-signing-enabled false --out $apk (Join-Path $build "aligned.apk")
     if ($LASTEXITCODE -ne 0) { throw "apksigner failed: $LASTEXITCODE" }
 }
 

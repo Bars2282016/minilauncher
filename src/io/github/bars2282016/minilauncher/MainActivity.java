@@ -11,6 +11,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.content.res.Configuration;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -39,8 +40,10 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.Date;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 
 /**
  * Минимальный домашний экран: часы, поиск, сетка приложений.
@@ -58,13 +61,19 @@ public class MainActivity extends Activity {
     private TextView clockView;
     private TextView emptyView;
 
+    private Prefs settings;
+    private SettingsData data = new SettingsData();
+    private int appliedThemeRes;
+
     private final List<AppEntry> allApps = new ArrayList<AppEntry>();
     private final List<AppEntry> visibleApps = new ArrayList<AppEntry>();
     private AppAdapter adapter;
     private String lastFilter = "";
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final SimpleDateFormat clockFormat = new SimpleDateFormat("HH:mm", Locale.getDefault());
+    // Пересоздаётся в applyClockFormat(): для 12-часового формата нужна английская
+    // локаль, иначе русская система покажет «3:05 ДП» вместо «3:05 AM».
+    private SimpleDateFormat clockFormat = new SimpleDateFormat("HH:mm", Locale.getDefault());
 
     private boolean receiverRegistered = false;
     private boolean scanning = false;
@@ -90,6 +99,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        settings = new Prefs(this);
+        data = settings.load();
+        appliedThemeRes = Prefs.themeRes(this, data);
+        setTheme(appliedThemeRes);
+
         setContentView(R.layout.main);
 
         grid = (GridView) findViewById(R.id.grid);
@@ -99,6 +114,17 @@ public class MainActivity extends Activity {
 
         adapter = new AppAdapter();
         grid.setAdapter(adapter);
+
+        applyGridColumns();
+        applyClockFormat();
+
+        View settingsButton = findViewById(R.id.settings);
+        settingsButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View view) {
+                startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+            }
+        });
 
         clockView.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -171,6 +197,28 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+
+        // Возвращаемся из настроек: применяем то, что могло измениться.
+        SettingsData fresh = settings.load();
+        if (Prefs.themeRes(this, fresh) != appliedThemeRes) {
+            recreate();
+            return;
+        }
+        boolean clockChanged = fresh.clock24 != data.clock24;
+        boolean columnsChanged = fresh.columns != data.columns;
+        boolean hiddenChanged = !fresh.hidden.equals(data.hidden) || fresh.showHidden != data.showHidden;
+        data = fresh;
+        if (columnsChanged) {
+            applyGridColumns();
+        }
+        if (clockChanged) {
+            applyClockFormat();
+            updateClock();
+        }
+        if (hiddenChanged) {
+            applyFilter(search.getText().toString());
+        }
+
         handler.removeCallbacks(clockTick);
         updateClock();
         scheduleClockTick();
@@ -179,6 +227,17 @@ public class MainActivity extends Activity {
         if (search.getText().length() == 0) {
             search.clearFocus();
             hideKeyboard();
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        // uiMode перечислен в configChanges, поэтому активность не пересоздаётся сама.
+        // Если тема «как в системе» — перекрашиваем вручную.
+        if (SettingsData.THEME_SYSTEM.equals(data.theme)
+                && Prefs.themeRes(this, data) != appliedThemeRes) {
+            recreate();
         }
     }
 
@@ -232,6 +291,22 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Колонки: либо автоматически по ширине экрана, либо фиксированное число из настроек. */
+    private void applyGridColumns() {
+        if (data.columns >= SettingsData.COLUMNS_MIN) {
+            grid.setNumColumns(data.columns);
+        } else {
+            grid.setNumColumns(GridView.AUTO_FIT);
+        }
+    }
+
+    private void applyClockFormat() {
+        // 24 часа — локаль системы, 12 часов — английская: AM/PM понятнее, чем «ДП/ПП».
+        clockFormat = new SimpleDateFormat(
+                data.clock24 ? "HH:mm" : "h:mm a",
+                data.clock24 ? Locale.getDefault() : Locale.ENGLISH);
+    }
+
     /**
      * Будит часы ровно на границе минуты, а не раз в 20 секунд:
      * и время не отстаёт, и батарею не тратит зря.
@@ -276,6 +351,7 @@ public class MainActivity extends Activity {
                         if (result != null) {
                             allApps.clear();
                             allApps.addAll(result);
+                            pruneHiddenApps();
                             applyFilter(search.getText().toString());
                         } else {
                             Toast.makeText(MainActivity.this, R.string.cannot_load, Toast.LENGTH_SHORT).show();
@@ -336,6 +412,27 @@ public class MainActivity extends Activity {
         return result;
     }
 
+    /**
+     * Убирает из скрытых пакеты, которых больше нет на телефоне.
+     * Иначе счётчик в настройках врёт: приложение удалили, а запись осталась.
+     */
+    private void pruneHiddenApps() {
+        Set<String> installed = new HashSet<String>(allApps.size());
+        for (int i = 0; i < allApps.size(); i++) {
+            installed.add(allApps.get(i).packageName);
+        }
+        boolean changed = false;
+        for (String pkg : new ArrayList<String>(data.hidden)) {
+            if (!installed.contains(pkg)) {
+                data.hidden.remove(pkg);
+                changed = true;
+            }
+        }
+        if (changed) {
+            settings.save(data);
+        }
+    }
+
     private void applyFilter(String query) {
         // Locale.ROOT, а не Locale.getDefault(): иначе в турецкой локали
         // «I» превращается в «ı» и поиск по латинице перестаёт работать.
@@ -347,6 +444,9 @@ public class MainActivity extends Activity {
         visibleApps.clear();
         for (int i = 0; i < allApps.size(); i++) {
             AppEntry entry = allApps.get(i);
+            if (!data.showHidden && data.hidden.contains(entry.packageName)) {
+                continue;
+            }
             if (needle.length() == 0
                     || entry.labelLower.contains(needle)
                     || (searchPackage && entry.packageLower.contains(needle))) {
@@ -416,9 +516,11 @@ public class MainActivity extends Activity {
     }
 
     private void showAppMenu(final AppEntry entry) {
+        final boolean hidden = settings.isHidden(entry.packageName);
         String[] items = new String[]{
                 getString(R.string.action_open),
                 getString(R.string.action_info),
+                getString(hidden ? R.string.action_unhide : R.string.action_hide),
                 getString(R.string.action_uninstall)
         };
         new AlertDialog.Builder(this)
@@ -430,6 +532,10 @@ public class MainActivity extends Activity {
                             launch(entry);
                         } else if (which == 1) {
                             openAppInfo(entry.packageName);
+                        } else if (which == 2) {
+                            settings.setHidden(entry.packageName, !hidden);
+                            data = settings.load();
+                            applyFilter(search.getText().toString());
                         } else {
                             uninstall(entry.packageName);
                         }
@@ -503,3 +609,4 @@ public class MainActivity extends Activity {
         }
     }
 }
+

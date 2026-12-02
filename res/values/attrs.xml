@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Атрибуты темы: позволяют менять цвета на лету, не переписывая layout. -->
+    <attr name="colorBg" format="color" />
+    <attr name="colorSurface" format="color" />
+    <attr name="colorAccent" format="color" />
+    <attr name="colorText" format="color" />
+    <attr name="colorTextDim" format="color" />
+</resources>

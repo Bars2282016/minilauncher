@@ -7,9 +7,37 @@
     <string name="action_open">Открыть</string>
     <string name="action_info">О приложении</string>
     <string name="action_uninstall">Удалить</string>
+    <string name="action_hide">Скрыть</string>
+    <string name="action_unhide">Показать</string>
     <string name="cannot_launch">Не удалось запустить</string>
     <string name="cannot_uninstall">Не удалось удалить</string>
     <string name="cannot_load">Не удалось прочитать список приложений</string>
     <string name="cannot_open_clock">Не удалось открыть часы</string>
     <string name="open_clock">Открыть часы</string>
+
+    <!-- Настройки -->
+    <string name="settings">Настройки</string>
+    <string name="settings_title">Настройки</string>
+    <string name="settings_columns">Колонки</string>
+    <string name="columns_auto">Авто</string>
+    <string name="settings_clock">Формат часов</string>
+    <string name="clock_24">24 часа</string>
+    <string name="clock_12">12 часов</string>
+    <string name="settings_theme">Тема</string>
+    <string name="theme_dark">Тёмная</string>
+    <string name="theme_light">Светлая</string>
+    <string name="theme_system">Как в системе</string>
+    <string name="settings_show_hidden">Показывать скрытые приложения</string>
+    <string name="settings_hidden_hint">Скрытые приложения пропадают из сетки. Вернуть: включи этот пункт и в меню приложения выбери «Показать».</string>
+    <string name="settings_export">Экспорт настроек</string>
+    <string name="settings_import">Импорт настроек</string>
+    <string name="export_title">minilauncher-settings.json</string>
+    <string name="export_ok">Настройки сохранены</string>
+    <string name="export_fail">Не удалось сохранить файл</string>
+    <string name="import_ok">Настройки загружены</string>
+    <string name="import_fail">Не удалось прочитать файл</string>
+    <string name="import_wrong_app">Это файл настроек другого приложения</string>
+    <string name="import_newer">Файл от более новой версии, часть настроек пропущена</string>
+    <string name="import_empty">В файле нет настроек</string>
+    <string name="settings_hidden_count">Скрыто приложений: %1$d</string>
 </resources>
