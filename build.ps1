@@ -67,8 +67,14 @@ if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed: $LASTEXITCODE" }
 Write-Host "3/6 javac"
 $sources  = @(Get-ChildItem (Join-Path $root "src") -Recurse -Filter *.java | ForEach-Object { $_.FullName })
 $sources += @(Get-ChildItem (Join-Path $build "gen") -Recurse -Filter *.java | ForEach-Object { $_.FullName })
+# javac writes notes to stderr; with ErrorActionPreference=Stop PowerShell 5.1
+# turns them into a terminating error, so run javac with Continue and check the exit code.
+$eap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 & $javac -encoding UTF-8 --release 8 -classpath $androidJar -d (Join-Path $build "classes") $sources
-if ($LASTEXITCODE -ne 0) { throw "javac failed: $LASTEXITCODE" }
+$javacExit = $LASTEXITCODE
+$ErrorActionPreference = $eap
+if ($javacExit -ne 0) { throw "javac failed: $javacExit" }
 
 Write-Host "4/6 dex"
 # d8/r8 take jars/zips or .class files, not a bare directory.

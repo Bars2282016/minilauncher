@@ -3,7 +3,7 @@
 From the creator: Yo, I might be on 4pda soon, and by the way, once I hit 5 downloads, I’m starting a Telegram channel!!!
 
 A home screen for Android with zero third-party libraries. Only `android.*` from the framework,
-so the APK is ~33 KB instead of tens of megabytes.
+so the APK is ~37 KB instead of tens of megabytes.
 
 [Русская версия](README.md)
 
@@ -152,7 +152,7 @@ Steps inside: `aapt2 compile` → `aapt2 link` → `javac --release 8` → `d8` 
 `classes.dex` into the APK → `zipalign -f 4` → `apksigner` (creates `debug.keystore` on first run).
 
 With `-Minify`, R8 runs instead of `d8` in shrink mode: it drops unused code but does **not**
-rename classes, so stack traces stay readable. That saves about 4 KB (37.7 → 33.6 KB).
+rename classes, so stack traces stay readable. That saves about 4 KB (41.8 → 37.7 KB).
 There is little left to cut: the v1 signature takes ~2 KB, and `resources.arsc` cannot be
 compressed — Android 11+ requires it uncompressed.
 
